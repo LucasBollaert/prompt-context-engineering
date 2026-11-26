@@ -821,9 +821,9 @@ class Plug(BackendTest):
 
 class Release(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(pce.VERSION, "1.8.1")
-        self.assertIn("## 1.8.1", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
-        self.assertIn("# Verifications v1.8.1", (ROOT / "VERIFICATIONS.md").read_text(encoding="utf-8"))
+        self.assertEqual(pce.VERSION, "1.8.2")
+        self.assertIn("## 1.8.2", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertIn("# Verifications v1.8.2", (ROOT / "VERIFICATIONS.md").read_text(encoding="utf-8"))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("PCE_PLUGS", readme)
         self.assertNotIn("no file reading", readme)
@@ -837,6 +837,12 @@ class AuditCoverage(unittest.TestCase):
             "occurrence; then keep examining the rest of the scope for other defects. A finding, even a blocking "
             "one, does not end the examination. Report occurrences outside the scope as leads without examining "
             "them in depth."
+        )
+        effects = (
+            "When the scope is or contains a correction, also establish for each correction examined its side "
+            "effects (what it touches and what depends on what it changed: contracts, sections, behaviours), the "
+            "new failure modes it creates, and the root cause of the defect it corrects, with what that same cause "
+            "may have produced elsewhere; report what lies outside the scope as a lead."
         )
         completion = "(for an audit: the scope covered, the indispensable checks obtained or reported as impossible)"
         test_root = ROOT / "out"
@@ -856,8 +862,11 @@ class AuditCoverage(unittest.TestCase):
             request = requests[0].read_text(encoding="utf-8")
 
         self.assertEqual(request.count(coverage), 1)
+        self.assertEqual(request.count(effects), 1)
+        self.assertEqual(request.casefold().count("side effects"), 1)
         self.assertEqual(request.casefold().count("same family"), 1)
         self.assertEqual(request.count(completion), 1)
         self.assertNotIn("look for other occurrences of the same family", request)
         invariant = (ROOT / "audit/INVARIANT_PROPORTION_ARRET.md").read_text(encoding="utf-8")
         self.assertIn(coverage, invariant)
+        self.assertIn(coverage + " " + effects, invariant)
