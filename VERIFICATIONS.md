@@ -1,4 +1,4 @@
-# Verifications v1.8.2 candidate
+# Verifications v1.8.3 candidate
 
 - Knowledge base structural suite: 930 checks, 0 failures; registry: 49 valid entries.
 - All knowledge base files compared byte for byte with the v1.6 scientific archive: unchanged.

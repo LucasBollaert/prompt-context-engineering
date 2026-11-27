@@ -1,5 +1,8 @@
 # Public history
 
+## 1.8.3 — candidate
+- Findings rules. An installation can declare its own rules for findings (classification, reproduction, judgment, handling) in `profils/local/findings/rules.toml` or `PCE_FINDINGS_RULES`; when configured, `generate` requires `--findings search|handle|none` and every `audit` receives the rules, read from their live files at each run; a declared configuration that is missing fails explicitly.
+
 ## 1.8.2 — candidate
 - Audit depth for corrections. When the scope is or contains a correction, the audit formulation of the invariant (and the segment that carries it) asks, for each correction examined, for its side effects (what it touches and what depends on what it changed), the new failure modes it creates and the root cause of the corrected defect with what that cause may have produced elsewhere; what lies outside the scope is reported as a lead. Same audit, deeper: no new gate, pass or cycle. One evaluation case added. Launcher code unchanged apart from its version.
 

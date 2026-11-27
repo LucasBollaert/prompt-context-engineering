@@ -822,9 +822,9 @@ class Plug(BackendTest):
 
 class Release(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(pce.VERSION, "1.8.2")
-        self.assertIn("## 1.8.2", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
-        self.assertIn("# Verifications v1.8.2", (ROOT / "VERIFICATIONS.md").read_text(encoding="utf-8"))
+        self.assertEqual(pce.VERSION, "1.8.3")
+        self.assertIn("## 1.8.3", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertIn("# Verifications v1.8.3", (ROOT / "VERIFICATIONS.md").read_text(encoding="utf-8"))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("PCE_PLUGS", readme)
         self.assertNotIn("no file reading", readme)
