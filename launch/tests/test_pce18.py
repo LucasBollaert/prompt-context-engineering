@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 os.environ["PCE_PLUGS"] = ""
+os.environ["PCE_FINDINGS_RULES"] = ""
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import pce  # noqa: E402

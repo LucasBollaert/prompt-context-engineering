@@ -13,8 +13,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ["PCE_PLUGS"] = ""
+os.environ["PCE_FINDINGS_RULES"] = ""
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 import pce  # noqa: E402
@@ -639,6 +641,151 @@ class Quick(Base):
         self.assertEqual(m["mode"], "quick")
         self.assertEqual(m["role_file"], "SYSTEM_PROMPT.md")
         self.assertFalse(list(self.out.glob("*audit*")))
+
+
+FINDINGS_CONFIG = """
+[[rules]]
+id = "r-bloq"
+missions = ["search", "handle"]
+file = "clause.txt"
+start = "R-BLOQ (test)"
+end = "ends here."
+heading = "## R-BLOQ"
+
+[[rules]]
+id = "r07"
+missions = ["search", "handle"]
+file = "decision.md"
+start = "- Reproduction due"
+end = "reproduction failure."
+
+[[rules]]
+id = "correction"
+missions = ["handle"]
+file = "gabarit.md"
+start = "**Lire.**"
+end = "end of handling."
+"""
+LIVE_CLAUSE = ("CLAUSE header\nR-BLOQ (test) — a finding is BLOCKING only if its proof\n"
+               "is reproduced or cited; the rule ends here.\n(1) SUIVI block format\n")
+RBLOQ = "R-BLOQ (test) — a finding is BLOCKING only if its proof\nis reproduced or cited; the rule ends here."
+LIVE_DECISION = ("# Decision\n- Reproduction due : a reasoned finding stays listed.\n"
+                 "- Descent : only after a written reproduction failure.\n- Realism : out of scope.\n")
+R07 = "- Reproduction due : a reasoned finding stays listed.\n- Descent : only after a written reproduction failure."
+LIVE_GABARIT = ("## Méthode\n\n**Lire.** Read the whole audit.\n\n**Juger.** juste, à nuancer ou erroné.\n"
+                "- A contested blocking finding stays open: end of handling.\n\nN'affirme jamais.\n")
+HANDLING = ("**Lire.** Read the whole audit.\n\n**Juger.** juste, à nuancer ou erroné.\n"
+            "- A contested blocking finding stays open: end of handling.")
+
+
+class FindingsRules(Base):
+    """The owner's findings rules reach the prompts that look for findings or handle them, and every audit.
+    The configuration and the live files are synthetic, in a temporary folder: the real ones are never read."""
+
+    def setUp(self):
+        super().setUp()
+        for name, text in (("clause.txt", LIVE_CLAUSE), ("decision.md", LIVE_DECISION), ("gabarit.md", LIVE_GABARIT)):
+            (self.dir / name).write_bytes(text.encode("utf-8"))
+        self.config = self.file("rules.toml", FINDINGS_CONFIG)
+        self.enterContext(patch.dict(os.environ, PCE_FINDINGS_RULES=str(self.config)))
+
+    def gen(self, need, *extra, response=None):
+        return run(["generate", "--backend", "fake", "--quick", "--need", need, "--out", str(self.out), *extra],
+                   response)
+
+    def manifest(self, run_dir):
+        return json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    def audit(self, role):
+        prompt = self.file("audited.md", "Review the module and list its defects.\n")
+        code, _, err = run(["audit", "--backend", "fake", "--role", role, "--prompt-file", str(prompt),
+                            "--need", "a review prompt", "--out", str(self.out)], "Verdict: favourable.")
+        self.assertEqual(code, 0, err)
+        r = self.only_run()
+        request = (r / "request.md").read_bytes().decode("utf-8")
+        self.assertIn(pce.AUDIT_FINDINGS_RULES + "\n\n## R-BLOQ\n" + RBLOQ + "\n\n" + R07 + "\n", request)
+        self.assertNotIn(HANDLING, request)
+        self.assertLess(request.index("</audited_prompt_"), request.index(RBLOQ))   # instructions, after the data
+        m = self.manifest(r)
+        self.assertEqual(m["findings_rules"]["inserted"], {"r-bloq": pce.sha256(RBLOQ), "r07": pce.sha256(R07)})
+        return m
+
+    # Before this change, generate has no --findings option: argparse exits (code 2) in the four generate tests.
+    def test_quick_audit_prompt_carries_search_rules(self):
+        code, _, err = self.gen("A prompt for an audit of module X", "--findings", "search",
+                                response=seg("prompt", "Audit module X."))
+        self.assertEqual(code, 0, err)
+        r = self.only_run()
+        self.assertEqual((r / "prompt.md").read_bytes().decode("utf-8"),
+                         f"Audit module X.\n\n## R-BLOQ\n{RBLOQ}\n\n{R07}\n")
+        self.assertIn(RBLOQ, (r / "request.md").read_text(encoding="utf-8"))   # shown to the designer
+        m = self.manifest(r)
+        self.assertEqual(m["mode"], "quick")
+        self.assertEqual(list(m["findings_rules"]["inserted"]), ["r-bloq", "r07"])
+        self.assertEqual(m["fixed_segments"]["r07"], pce.sha256(R07))
+
+    def test_quick_correction_prompt_carries_handling_rules(self):
+        code, _, err = self.gen("A prompt for the correction of the findings of audit A1", "--findings", "handle",
+                                response=seg("prompt", "Correct the text."))
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.only_run() / "prompt.md").read_bytes().decode("utf-8"),
+                         f"Correct the text.\n\n## R-BLOQ\n{RBLOQ}\n\n{R07}\n\n{HANDLING}\n")
+
+    def test_quick_new_redaction_has_no_rules(self):
+        # The need is full of findings words: pce classifies from the declaration only, never from the text.
+        code, _, err = self.gen("A prompt to write a change so that audit and correction prompts carry the "
+                                "findings rules (constats, R-BLOQ)", "--findings", "none",
+                                response=seg("prompt", "Write the change."))
+        self.assertEqual(code, 0, err)
+        r = self.only_run()
+        self.assertEqual((r / "prompt.md").read_text(encoding="utf-8"), "Write the change.\n")
+        request = (r / "request.md").read_text(encoding="utf-8")
+        self.assertTrue(request.startswith("# Prompt request"), request[:80])   # the usual free-form request
+        self.assertNotIn(RBLOQ, request)
+        m = self.manifest(r)
+        self.assertEqual(m["findings_rules"]["missions"], ["none"])
+        self.assertEqual(m["findings_rules"]["inserted"], {})
+
+    # Before this change, the audit request carries no rule and pce.AUDIT_FINDINGS_RULES does not exist.
+    def test_audit_design_carries_search_rules(self):
+        self.assertEqual(self.audit("design")["role_file"], "AUDIT_CONCEPTION_SYSTEM_PROMPT.md")
+
+    def test_audit_integration_carries_search_rules(self):
+        self.assertEqual(self.audit("integration")["role_file"], "AUDIT_SYSTEM_PROMPT.md")
+
+    def test_missing_live_file_is_a_clear_error(self):
+        # Before this change: generate refuses --findings, and audit ignores the configuration (code 0).
+        live = self.dir / "clause.txt"
+        live.unlink()
+        prompt = self.file("audited.md", "x\n")
+        for argv in (["generate", "--backend", "fake", "--quick", "--findings", "search", "--need", "an audit prompt"],
+                     ["audit", "--backend", "fake", "--role", "design", "--prompt-file", str(prompt), "--need", "x"]):
+            with self.subTest(argv[0]):
+                code, _, err = run([*argv, "--out", str(self.out), "--dry-run"])
+                self.assertEqual(code, 2, err)
+                self.assertIn("findings rule r-bloq", err)
+                self.assertIn(f"file not found: {live}", err)
+                self.assertFalse(self.out.exists())   # stopped before any request was written
+
+    def test_declaration_is_required_when_rules_are_configured(self):
+        # Before this change, the run succeeds without any declaration (code 0).
+        code, _, err = self.gen("an audit prompt", "--dry-run")
+        self.assertEqual(code, 2, err)
+        self.assertIn("declare the mission", err)
+        self.assertFalse(self.out.exists())
+
+    def test_rule_already_in_a_fixed_segment_is_not_repeated(self):
+        prof = self.profile('name = "t"\nversion = "1"\ndescription = "audit profile"\n'
+                            '[[segments]]\nid = "intro"\nkind = "generated"\ninstruction = "Intro."\n'
+                            '[[segments]]\nid = "bilan"\nkind = "fixed"\nfile = "clause.txt"\nraw = true\n')
+        code, _, err = run(["generate", "--backend", "fake", "--profile", str(prof), "--findings", "search",
+                            "--need", "an audit prompt", "--out", str(self.out)], seg("intro", "Audit."))
+        self.assertEqual(code, 0, err)
+        r = self.only_run()
+        self.assertEqual((r / "prompt.md").read_bytes().decode("utf-8"), f"Audit.\n\n{LIVE_CLAUSE}\n\n{R07}\n")
+        m = self.manifest(r)
+        self.assertEqual(m["findings_rules"]["already_in_profile"], ["r-bloq"])
+        self.assertEqual(list(m["findings_rules"]["inserted"]), ["r07"])
 
 
 class Templates(unittest.TestCase):

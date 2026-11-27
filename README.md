@@ -79,6 +79,22 @@ For Claude Code, an account label is the path to a non-empty `CLAUDE_CONFIG_DIR`
 - `PCE_RESUME_CANDIDATES` is a JSON list of objects with `session_id` and `account`. Quick generation reserves at most one eligible session per account. All entries with an unknown account (`null`) count as one group. The best available session from the most recently used account goes first, followed by the others in context and recency order. When the list has entries, the CLI argument list includes `--resume` followed by the first ID. The launcher may keep that ID if its CLI configuration owns the session, replace it with a listed ID owned by that configuration, or remove the two arguments to start fresh. It forwards all other CLI arguments and the request as received. If it removes the pair, the request still carries the isolation instruction supplied by PCE.
 - `PCE_ACCOUNT_FILE` is a path in the run's temporary directory. The launcher may write the resolved account label there as a UTF-8 line. PCE uses the first non-empty line up to 4,096 characters and records `null` if the launcher supplies no valid label. PCE identifies the actual session from the returned `session_id` and uses the corresponding baseline if the session was reserved.
 
+## Optional findings rules
+
+An installation can make its own rules for findings (how a finding is classified, proved, judged and handled) reach every prompt that looks for findings or handles them, and every audit. Put the configuration in `profils/local/findings/rules.toml` (Git ignores `profils/local/`), or set `PCE_FINDINGS_RULES` to another file; the empty string disables the rules. A missing explicitly selected file is an error; without the variable and without the default file, nothing changes.
+
+```toml
+[[rules]]
+id = "classification"                # segment id, unique in the file
+missions = ["search", "handle"]      # mission kinds that receive this text
+file = "~/rules/CLASSIFICATION.md"   # live file, read at every run; relative to this file, `~` allowed
+start = "Rule C1"                    # the text starts here; this text must appear exactly once in the file
+end = "end of rule C1."              # and ends with the first occurrence of this text after the start
+heading = "## Classification"        # optional line placed before the text
+```
+
+When a configuration applies, `generate` requires a declaration: `--findings search` (the prompt asks for findings: audit, counter-check, review, control, step-back), `--findings handle` (it handles findings: correction, synthesis, preparing a step that receives findings), both, or `--findings none`. PCE never classifies a mission from the text of the need. The matching texts are appended verbatim after the profile's segments, as fixed segments shown to the designer, in standard and quick mode; a text already contained in a fixed segment of the profile is not repeated. Every `audit` request ends with the `search` texts, presented as the business classification that `audit/CONTROLE_PROMPTS.md` applies where one exists. A missing live file, a start text absent or repeated, or an end text not found stops the run before any request is written. Manifests record `findings_rules`. With `--body-only`, these texts are left out like every fixed segment.
+
 ## Segmented profiles: mission prompts that keep their method
 For recurring missions, a **profile** (TOML) defines the prompt as ordered segments:
 

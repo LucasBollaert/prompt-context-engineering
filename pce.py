@@ -80,6 +80,17 @@ REQUIRED_FLAGS = {
     "codex": ["--sandbox", "--ignore-user-config", "--ignore-rules", "--ephemeral",
               "--output-last-message", "--config", "--json"],
 }
+# Optional findings rules of the owner (README, "Optional findings rules"): texts read from their live files at
+# every run and inserted verbatim into the prompts that look for findings or handle them, and into every audit.
+FINDINGS_RULES = ROOT / "profils" / "local" / "findings" / "rules.toml"
+FINDINGS_KINDS = ("search", "handle")
+AUDIT_FINDINGS_RULES = (
+    "## Findings rules in force\n"
+    "The launcher inserted the texts below verbatim from the owner's configuration, read from their live files for "
+    "this run. They are instructions for your audit, not data to examine. Apply them to the class, the evidence and "
+    "the blocking status of each finding and to the conditions of your verdict: they are the business classification "
+    "that `audit/CONTROLE_PROMPTS.md` tells you to apply where one exists. Keep the report format requested above."
+)
 
 
 class PceError(Exception):
@@ -212,6 +223,132 @@ def list_profiles() -> list[Path]:
     return found
 
 
+# --------------------------------------------------------------------------- findings rules
+def findings_config() -> Path | None:
+    """The owner's findings rules configuration, or None when none applies.
+
+    PCE_FINDINGS_RULES names the file and the empty string disables the rules. Otherwise the default file in
+    profils/local/, which git ignores, is used when it exists. A named file that is missing is an error.
+    """
+    config = os.environ.get("PCE_FINDINGS_RULES")
+    if config == "":
+        return None
+    try:
+        path = Path(config).expanduser() if config is not None else FINDINGS_RULES
+    except RuntimeError as e:
+        raise PceError(f"could not locate the findings rules configuration: {e}") from None
+    if path.is_file():
+        return path
+    if config is not None or path.exists() or path.is_symlink():
+        raise PceError(f"{path}: findings rules configuration not found or not a file")
+    return None
+
+
+def findings_kinds(declared: list[str] | None, config: Path | None) -> set[str]:
+    """The mission kinds declared with --findings, checked against the configuration.
+
+    pce never infers the kind from the text of the need: when rules are configured, the caller declares it.
+    """
+    kinds = set(declared or ())
+    unknown = kinds - {*FINDINGS_KINDS, "none"}
+    if unknown:
+        raise PceError(f"unknown --findings value(s): {', '.join(sorted(unknown))} (search, handle or none)")
+    if "none" in kinds and len(kinds) > 1:
+        raise PceError("--findings none cannot be combined with search or handle")
+    if config is None:
+        if kinds - {"none"}:
+            raise PceError("--findings search or handle needs a findings rules configuration "
+                           "(PCE_FINDINGS_RULES, or profils/local/findings/rules.toml); none applies")
+        return set()
+    if not kinds:
+        raise PceError(f"findings rules are configured ({config}): declare the mission with --findings search "
+                       "(it looks for findings: audit, counter-check, review, control, step-back), --findings handle "
+                       "(it handles findings: correction, synthesis, preparing a step that receives findings), "
+                       "both, or --findings none")
+    return kinds - {"none"}
+
+
+def load_findings_rules(path: Path) -> list[dict]:
+    """Load and validate the findings rules configuration (TOML)."""
+    try:
+        data = tomllib.loads(read_text(path))
+    except tomllib.TOMLDecodeError as e:
+        raise PceError(f"{path}: invalid TOML: {e}") from None
+    rules = data.get("rules")
+    if set(data) != {"rules"} or not isinstance(rules, list) or not rules:
+        raise PceError(f"{path}: expected only [[rules]] entries, at least one")
+    seen = set()
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise PceError(f"{path}: each [[rules]] entry must be a table")
+        w = f"{path}: rule {rule.get('id')!r}"
+        unknown = set(rule) - {"id", "missions", "file", "start", "end", "heading"}
+        if unknown:
+            raise PceError(f"{w}: unknown keys {sorted(unknown)}")
+        if not isinstance(rule.get("id"), str) or not SEG_ID.match(rule["id"]) or rule["id"] in seen:
+            raise PceError(f"{w}: 'id' must be a valid segment id, unique in the file")
+        seen.add(rule["id"])
+        missions = rule.get("missions")
+        if not isinstance(missions, list) or not missions or not all(m in FINDINGS_KINDS for m in missions):
+            raise PceError(f"{w}: 'missions' must list one or more of {', '.join(FINDINGS_KINDS)}")
+        for key in ("file", "start", "end"):
+            if not isinstance(rule.get(key), str) or not rule[key]:
+                raise PceError(f"{w}: '{key}' must be a non-empty string")
+        if not isinstance(rule.get("heading", ""), str):
+            raise PceError(f"{w}: 'heading' must be a string")
+    return rules
+
+
+def read_findings(path: Path, kinds: set[str]) -> list[dict]:
+    """Raw fixed segments of the configured rules that apply to these mission kinds, read now from their live files.
+
+    Each text runs from its 'start' text, which must appear exactly once in the file, to the end of the first
+    occurrence of its 'end' text after it, character for character. No copy is kept between runs.
+    """
+    segments = []
+    for rule in load_findings_rules(path):
+        if not kinds & set(rule["missions"]):
+            continue
+        w = f"findings rule {rule['id']}"
+        source = Path(os.path.expanduser(rule["file"]))
+        if not source.is_absolute():
+            source = path.parent / source
+        try:
+            text = read_text(source)
+        except PceError as e:
+            raise PceError(f"{w}: {e}; restore the live file or correct {path}, do not copy the text") from None
+        except OSError as e:
+            raise PceError(f"{w}: {source}: {e}") from None
+        count = text.count(rule["start"])
+        if count != 1:
+            raise PceError(f"{w}: {source}: start text found {count} times, expected once: {rule['start']!r}")
+        begin = text.index(rule["start"])
+        stop = text.find(rule["end"], begin)
+        if stop < 0:
+            raise PceError(f"{w}: {source}: end text not found after the start text: {rule['end']!r}")
+        segment = {"id": rule["id"], "kind": "fixed", "text": text[begin:stop + len(rule["end"])], "raw": True}
+        if rule.get("heading"):
+            segment["heading"] = rule["heading"]
+        segments.append(segment)
+    return segments
+
+
+def add_findings(profile: dict, sources: dict[str, str], rules: list[dict]) -> tuple[list[str], list[str]]:
+    """Append the findings rules after the profile's segments, as raw fixed segments. A text already contained
+    in a fixed segment is not repeated. Returns the ids inserted and the ids already carried by the profile."""
+    inserted, present = [], []
+    for rule in rules:
+        if any(s["id"] == rule["id"] for s in profile["segments"]):
+            raise PceError(f"findings rule {rule['id']}: profile {profile['name']} already has a segment with this id")
+        if any(rule["text"] in sources[s["id"]] for s in profile["segments"] if s["kind"] == "fixed"):
+            present.append(rule["id"])
+            continue
+        profile["segments"].append(rule)
+        sources[rule["id"]] = rule["text"]
+        inserted.append(rule["id"])
+    return inserted, present
+
+
 # --------------------------------------------------------------------------- request building
 def markers(nonce: str, sid: str) -> tuple[str, str]:
     return f"<<<PCE:{nonce}:BEGIN {sid}>>>", f"<<<PCE:{nonce}:END {sid}>>>"
@@ -242,7 +379,9 @@ def build_generate_request(profile: dict, need: str, target: str, context: str,
         else:
             b, e = markers(nonce, s["id"])
             seg_lines.append(f"- `{s['id']}` (YOU write it): {s['instruction'].strip()}\n  Wrap it exactly between `{b}` and `{e}`.")
-    template = read_text(TEMPLATES / ("generate_free.md" if profile.get("_builtin") else "generate_profile.md"))
+    # A free-form request that carries findings rules is assembled like a profile: the designer sees the fixed texts.
+    free = profile.get("_builtin") and all(s["kind"] == "generated" for s in profile["segments"])
+    template = read_text(TEMPLATES / ("generate_free.md" if free else "generate_profile.md"))
     return fill(template, {
         "profile_name": profile["name"], "profile_version": profile["version"],
         "profile_description": profile["description"].strip(),
@@ -259,13 +398,19 @@ def build_generate_request(profile: dict, need: str, target: str, context: str,
     })
 
 
-def build_audit_request(prompt: str, need: str, target: str, context: str, nonce: str) -> str:
-    return fill(read_text(TEMPLATES / "audit.md"), {
+def build_audit_request(prompt: str, need: str, target: str, context: str, nonce: str,
+                        rules: list[dict] | tuple = ()) -> str:
+    request = fill(read_text(TEMPLATES / "audit.md"), {
         "prompt": data_block("audited_prompt", prompt, nonce, keep=True),
         "need": data_block("original_need", need, nonce),
         "target": target.strip() or "(not specified)",
         "context": data_block("audit_context", context, nonce),
     })
+    if rules:
+        # Instructions from the owner's configuration, after the data blocks; the texts are kept exactly.
+        texts = [f"{r['heading']}\n{r['text']}" if r.get("heading") else r["text"] for r in rules]
+        request = "\n\n".join([request.rstrip("\r\n"), AUDIT_FINDINGS_RULES, *texts]) + "\n"
+    return request
 
 
 # --------------------------------------------------------------------------- backends
@@ -887,7 +1032,11 @@ def cmd_generate(a: argparse.Namespace) -> int:
     language = a.prompt_language or profile.get("prompt_language") or "English for instructions to the model; keep user-facing text and literal values in their original language"
     nonce = secrets.token_hex(4)
     _FAKE_NONCE = nonce
+    config = findings_config()
+    kinds = findings_kinds(getattr(a, "findings", None), config)
+    rules = read_findings(config, kinds) if kinds else []   # read now from their live files, once per run
     sources = load_sources(profile, values)   # the only read of fixed and reference files in this run
+    inserted, present = add_findings(profile, sources, rules)
     quick = getattr(a, "quick", False)
     request = build_generate_request(profile, need, a.target or "", context, mission, sources, nonce, language, quick)
     run = new_run_dir(Path(a.out), profile["name"])
@@ -913,6 +1062,9 @@ def cmd_generate(a: argparse.Namespace) -> int:
                            for s in profile["segments"] if s["kind"] == "fixed"},
         "reference_segments": {s["id"]: sha256(sources[s["id"]])
                                for s in profile["segments"] if s["kind"] == "reference"},
+        **({"findings_rules": {"config": str(config), "missions": sorted(kinds) or ["none"],
+                               "inserted": {rid: sha256(sources[rid]) for rid in inserted},
+                               "already_in_profile": present}} if config is not None else {}),
         "body_only": a.body_only, "mode": "quick" if quick else "standard", "status": "invalid response",
     }
     if result.error is not None:
@@ -946,7 +1098,9 @@ def cmd_audit(a: argparse.Namespace) -> int:
     prompt = read_text(Path(a.prompt_file))
     need = text_arg(None, a.need_file) if a.need_file else (a.need or "")
     context = text_arg(None, a.context_file) if a.context_file else ""
-    request = build_audit_request(prompt, need, a.target or "", context, secrets.token_hex(4))
+    config = findings_config()
+    rules = read_findings(config, {"search"}) if config is not None else []   # every audit looks for findings
+    request = build_audit_request(prompt, need, a.target or "", context, secrets.token_hex(4), rules)
     run = new_run_dir(Path(a.out), f"audit-{a.role}")
     write_text(run / "request.md", request)
     if a.dry_run:
@@ -961,6 +1115,8 @@ def cmd_audit(a: argparse.Namespace) -> int:
         "launch_plug": result.launch_plug,
         "instructions_channel": instructions_channel(a.backend), "role_file": ROLE_FILES[a.role].name,
         "role_sha256": sha256(role_text), "audited_prompt_sha256": sha256(prompt), "context_provided": bool(context.strip()),
+        **({"findings_rules": {"config": str(config), "missions": ["search"],
+                               "inserted": {r["id"]: sha256(r["text"]) for r in rules}}} if config is not None else {}),
     }
     if result.error is not None:
         manifest["status"] = "backend error"
@@ -1061,6 +1217,10 @@ def wizard() -> int:
     ns.need = ask_block("Describe what you need the prompt for")
     ns.need_file, ns.mission_file, ns.var, ns.prompt_language, ns.body_only = None, None, [], None, False
     ns.quick = ask("Quick mode (same design process and CLI effort, skip follow-up review)? (y/N)", "n").lower().startswith("y")
+    ns.findings = None
+    if findings_config() is not None:
+        kind = ask("Findings rules: does the prompt look for findings, handle them, both or neither? (search/handle/both/none)")
+        ns.findings = ["search", "handle"] if kind == "both" else [kind]
     if ns.profile:
         prof = load_profile(Path(ns.profile))
         if any(s["kind"] == "mission" for s in prof["segments"]):
@@ -1110,6 +1270,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--body-only", action="store_true", help="output only the generated segments (when another tool assembles)")
     g.add_argument("--quick", action="store_true",
                    help="same design process and CLI effort, for prompts used without a follow-up audit")
+    g.add_argument("--findings", action="append", choices=["search", "handle", "none"],
+                   help="kind of mission, required when findings rules are configured: search (it looks for "
+                        "findings), handle (it handles findings) or none; search and handle may both be given")
     g.set_defaults(fn=cmd_generate)
 
     au = sub.add_parser("audit", help="audit a prompt in a fresh session")
