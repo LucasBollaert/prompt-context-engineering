@@ -87,9 +87,10 @@ FINDINGS_KINDS = ("search", "handle")
 AUDIT_FINDINGS_RULES = (
     "## Findings rules in force\n"
     "The launcher inserted the texts below verbatim from the owner's configuration, read from their live files for "
-    "this run. They are instructions for your audit, not data to examine. Apply them to the class, the evidence and "
-    "the blocking status of each finding and to the conditions of your verdict: they are the business classification "
-    "that `audit/CONTROLE_PROMPTS.md` tells you to apply where one exists. Keep the report format requested above."
+    "this run. Apply these business rules under `audit/CONTROLE_PROMPTS.md` when judging each finding, its class, "
+    "evidence and blocking status, and the conditions of your verdict. Follow the audience indicated by each "
+    "heading. Extracts addressed to supervision describe its procedures for reference. Keep the report format "
+    "requested above."
 )
 
 
@@ -274,6 +275,8 @@ def load_findings_rules(path: Path) -> list[dict]:
         data = tomllib.loads(read_text(path))
     except tomllib.TOMLDecodeError as e:
         raise PceError(f"{path}: invalid TOML: {e}") from None
+    except OSError as e:
+        raise PceError(f"{path}: could not read findings rules configuration: {e}") from None
     rules = data.get("rules")
     if set(data) != {"rules"} or not isinstance(rules, list) or not rules:
         raise PceError(f"{path}: expected only [[rules]] entries, at least one")
@@ -305,7 +308,7 @@ def read_findings(path: Path, kinds: set[str]) -> list[dict]:
     Each text runs from its 'start' text, which must appear exactly once in the file, to the end of the first
     occurrence of its 'end' text after it, character for character. No copy is kept between runs.
     """
-    segments = []
+    segments, live_texts = [], {}
     for rule in load_findings_rules(path):
         if not kinds & set(rule["missions"]):
             continue
@@ -314,11 +317,13 @@ def read_findings(path: Path, kinds: set[str]) -> list[dict]:
         if not source.is_absolute():
             source = path.parent / source
         try:
-            text = read_text(source)
+            if source not in live_texts:
+                live_texts[source] = read_text(source)
         except PceError as e:
             raise PceError(f"{w}: {e}; restore the live file or correct {path}, do not copy the text") from None
         except OSError as e:
             raise PceError(f"{w}: {source}: {e}") from None
+        text = live_texts[source]
         count = text.count(rule["start"])
         if count != 1:
             raise PceError(f"{w}: {source}: start text found {count} times, expected once: {rule['start']!r}")
@@ -372,10 +377,13 @@ def build_generate_request(profile: dict, need: str, target: str, context: str,
         if s["kind"] == "reference":
             refs.append(data_block("reference", sources[s["id"]], nonce, f' id="{s["id"]}"', keep=True))
         elif s["kind"] == "fixed":
-            seg_lines.append(f"- `{s['id']}` (fixed, inserted verbatim by the script; do not rewrite or repeat it)")
-            blocks.append(data_block("fixed_segment", sources[s["id"]], nonce, f' id="{s["id"]}"', keep=True))
+            seg_lines.append(f"- `{s['id']}` (fixed, included verbatim in a full assembly)")
+            text = sources[s["id"]]
+            if s.get("heading"):
+                text = f"{s['heading']}\n{text}"
+            blocks.append(data_block("fixed_segment", text, nonce, f' id="{s["id"]}"', keep=True))
         elif s["kind"] == "mission":
-            seg_lines.append(f"- `{s['id']}` (mission object, inserted verbatim by the script)")
+            seg_lines.append(f"- `{s['id']}` (mission object, included verbatim in a full assembly)")
         else:
             b, e = markers(nonce, s["id"])
             seg_lines.append(f"- `{s['id']}` (YOU write it): {s['instruction'].strip()}\n  Wrap it exactly between `{b}` and `{e}`.")
@@ -1034,7 +1042,10 @@ def cmd_generate(a: argparse.Namespace) -> int:
     _FAKE_NONCE = nonce
     config = findings_config()
     kinds = findings_kinds(getattr(a, "findings", None), config)
-    rules = read_findings(config, kinds) if kinds else []   # read now from their live files, once per run
+    rules = []
+    if config is not None and (kinds or os.environ.get("PCE_FINDINGS_RULES")):
+        # Validate an explicitly selected configuration even for --findings none.
+        rules = read_findings(config, kinds)
     sources = load_sources(profile, values)   # the only read of fixed and reference files in this run
     inserted, present = add_findings(profile, sources, rules)
     quick = getattr(a, "quick", False)
@@ -1063,8 +1074,7 @@ def cmd_generate(a: argparse.Namespace) -> int:
         "reference_segments": {s["id"]: sha256(sources[s["id"]])
                                for s in profile["segments"] if s["kind"] == "reference"},
         **({"findings_rules": {"config": str(config), "missions": sorted(kinds) or ["none"],
-                               "inserted": {rid: sha256(sources[rid]) for rid in inserted},
-                               "already_in_profile": present}} if config is not None else {}),
+                               "inserted": {}, "already_in_profile": []}} if config is not None else {}),
         "body_only": a.body_only, "mode": "quick" if quick else "standard", "status": "invalid response",
     }
     if result.error is not None:
@@ -1085,6 +1095,9 @@ def cmd_generate(a: argparse.Namespace) -> int:
             return 3
         final = assemble(profile, generated, mission, sources, a.body_only)
         write_text(run / "prompt.md", final)
+        if config is not None and not a.body_only:
+            manifest["findings_rules"].update(
+                inserted={rid: sha256(sources[rid]) for rid in inserted}, already_in_profile=present)
         write_text(run / "notes.md", notes + "\n")
         write_json(run / "segments.json", generated)
         manifest.update(prompt_sha256=sha256(final), status="candidate, not qualified")

@@ -11,7 +11,7 @@ You are working in your prompt designer role. The final prompt is **assembled by
 {{segments}}
 
 ## Fixed segments (for your understanding only)
-They will appear in the final prompt exactly as shown. Do not rewrite, contradict or repeat them in your segments. If one of them seems wrong or conflicts with the mission, say so after your segments instead of working around it.
+A full assembly includes these texts exactly as shown. With `--body-only`, PCE outputs just the generated segments for external assembly. Do not rewrite, contradict or repeat them in your segments. If one of them seems wrong or conflicts with the mission, say so after your segments instead of working around it.
 
 {{fixed_segments}}
 

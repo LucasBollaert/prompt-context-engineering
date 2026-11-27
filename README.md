@@ -33,7 +33,7 @@ out/<date>-<name>/
 The same from the command line:
 
 ```sh
-python pce.py generate --backend claude \
+python pce.py generate --findings none --backend claude \
   --target "Claude Code on an existing Python repository" \
   --need "A prompt to fix a bug that logs users out after 5 minutes, without changing the public API. Pytest is available; no push rights."
 ```
@@ -57,7 +57,7 @@ When PCE sends `--resume`, it starts the request with an explicit instruction to
 
 Generation and audit manifests record `usage` with `input_tokens` (excluding cached input), `cache_read`, `cache_write`, `output_tokens` and `cost_usd`. Unreported values are `null`. Codex reports token counts and leaves `cost_usd` as `null`. For a resumed Claude Code session, the cost is the increase in reported cumulative dollars. A missing total or a negative difference yields `null`. When an invoked CLI fails or returns an invalid response envelope, the manifest records `status` as `backend error`, one invocation and any readable usage. Every Claude Code generation manifest records `session` with `reused`, `resumed_origin`, `age_s`, `context_tokens`, `isolation_notice`, `candidates` and `saved`. A session-pool write error after the call emits a warning and sets `saved` to `false` while the generation outputs are still written.
 
-**What the launcher does not do**: it never retries, loops or chains runs on its own. Each run is **one invocation** of your CLI; inside it, the agent may take several internal model turns (for example to read the knowledge base), all counted against your quota. A generated prompt is a candidate: nothing is validated or deployed automatically.
+**What the launcher does not do**: it never retries, loops or chains runs on its own. Each run is **one invocation** of your CLI; inside it, the agent may take several internal model turns (for example to read files of the knowledge base), all counted against your quota. A generated prompt is a candidate: nothing is validated or deployed automatically.
 
 **Read-only, and how it is enforced.** The request goes on standard input; the CLI runs from the repository folder.
 - Claude Code uses `--tools Read,Grep,Glob` to limit the built-in tools and `--allowedTools` to pre-approve them. `--strict-mcp-config` and `--disallowedTools "mcp__*"` disable MCP. `--permission-mode dontAsk` denies calls that require approval, such as reads outside the repository. The role file replaces Claude Code's system prompt through `--system-prompt-file`.
@@ -81,7 +81,7 @@ For Claude Code, an account label is the path to a non-empty `CLAUDE_CONFIG_DIR`
 
 ## Optional findings rules
 
-An installation can make its own rules for findings (how a finding is classified, proved, judged and handled) reach every prompt that looks for findings or handles them, and every audit. Put the configuration in `profils/local/findings/rules.toml` (Git ignores `profils/local/`), or set `PCE_FINDINGS_RULES` to another file; the empty string disables the rules. A missing explicitly selected file is an error; without the variable and without the default file, nothing changes.
+An installation can make its own rules for findings (how a finding is classified, proved, judged and handled) reach every prompt that looks for findings or handles them, and every audit. For an installation that requires these rules, set `PCE_FINDINGS_RULES` to the configuration path, for example `profils/local/findings/rules.toml` from the repository root. Git ignores `profils/local/`. A missing or empty explicitly selected file stops `generate` and `audit` before a request is written, including `generate --findings none`. With the variable unset, PCE uses the default configuration if present. The empty string explicitly disables the rules.
 
 ```toml
 [[rules]]
@@ -90,10 +90,10 @@ missions = ["search", "handle"]      # mission kinds that receive this text
 file = "~/rules/CLASSIFICATION.md"   # live file, read at every run; relative to this file, `~` allowed
 start = "Rule C1"                    # the text starts here; this text must appear exactly once in the file
 end = "end of rule C1."              # and ends with the first occurrence of this text after the start
-heading = "## Classification"        # optional line placed before the text
+heading = "## Classification for auditors and correctors"  # optional audience line above the extract
 ```
 
-When a configuration applies, `generate` requires a declaration: `--findings search` (the prompt asks for findings: audit, counter-check, review, control, step-back), `--findings handle` (it handles findings: correction, synthesis, preparing a step that receives findings), both, or `--findings none`. PCE never classifies a mission from the text of the need. The matching texts are appended verbatim after the profile's segments, as fixed segments shown to the designer, in standard and quick mode; a text already contained in a fixed segment of the profile is not repeated. Every `audit` request ends with the `search` texts, presented as the business classification that `audit/CONTROLE_PROMPTS.md` applies where one exists. A missing live file, a start text absent or repeated, or an end text not found stops the run before any request is written. Manifests record `findings_rules`. With `--body-only`, these texts are left out like every fixed segment.
+When a configuration applies, `generate` requires a declaration: `--findings search` (the prompt asks for findings: audit, counter-check, review, control, step-back), `--findings handle` (it handles findings: correction, synthesis, preparing a step that receives findings), both, or `--findings none`. PCE never classifies a mission from the text of the need. Standard and quick generation show the matching texts and their headings to the designer. A full assembly appends the matching extracts verbatim after the profile's segments, reusing any extract already present in a fixed segment. Every `audit` request ends with the `search` texts. Extracts addressed to the auditor supply the business rules under `audit/CONTROLE_PROMPTS.md`. A missing live file, a start text absent or repeated, or an end text not found stops the run before any request is written. The generation manifest records the rules in the written prompt under `findings_rules`. With `--body-only`, the configuration and mission are still recorded, with empty `inserted` and `already_in_profile` fields. The external assembler supplies the applicable fixed texts.
 
 ## Segmented profiles: mission prompts that keep their method
 For recurring missions, a **profile** (TOML) defines the prompt as ordered segments:
@@ -106,7 +106,10 @@ The script assembles the final prompt deterministically, checks that every gener
 
 ```sh
 python pce.py profiles
+# Without findings rules configured:
 python pce.py generate --profile profils/examples/code_review.toml --mission-file mission.md --need "Review the auth refactor before release"
+# With findings rules configured:
+python pce.py generate --findings search --profile profils/examples/code_review.toml --mission-file mission.md --need "Review the auth refactor before release"
 ```
 
 Two examples ship in `profils/examples/` (a read-only code review and an implementation task). Put your own profiles in `profils/local/`: Git ignores that folder, so private missions and paths stay on your machine. Writing a profile: [`profils/README.md`](profils/README.md). If another tool assembles the final prompt, `--body-only` returns only the generated segments.
@@ -124,7 +127,7 @@ Without the launcher, paste one of these files as the system prompt (or custom i
 
 ## Principles
 - **Techniques are selected, not stacked.** Each piece of knowledge in the registry has a level: **OP** operational (applied when its conditions are met), **CO** conditional, **CA** candidate to test, **DC** discouraged under stated conditions, **QO** open question. A candidate is never presented as an established gain.
-- **Proportion and stopping** ([`audit/INVARIANT_PROPORTION_ARRET.md`](audit/INVARIANT_PROPORTION_ARRET.md)). Only an established blocking defect requires a correction. Optional improvements and mere caution do not restart a cycle. Indispensable checks and real security risks are never skipped. Proportion is not minimalism: professional engineering quality and the foreseeable cost of maintenance and change are part of the result.
+- **Proportion and stopping** ([`audit/INVARIANT_PROPORTION_ARRET.md`](audit/INVARIANT_PROPORTION_ARRET.md)). Only an established blocking defect requires a correction. Optional improvements and mere caution do not restart a cycle. Indispensable checks and real security risks are not skipped. Proportion is not minimalism: professional engineering quality and the foreseeable cost of maintenance and change are part of the result.
 - **Freedom of method for the target**: a true purpose and precise criteria rather than an imposed procedure.
 - **Language** ([`docs/LANGUAGE.md`](docs/LANGUAGE.md)): instructions to models in English by default, output language always stated, literal and human-facing text kept in its language, no imposed reasoning language.
 - **Honesty**: distinguish verified fact, assumption and unknown; never claim a test that was not run.
@@ -132,7 +135,7 @@ Without the launcher, paste one of these files as the system prompt (or custom i
 ## A worked example
 [`docs/examples/`](docs/examples/) shows the selection at work on one fictional, hand-written mission. It is a demonstration of reasoning, not a template to prepend to every task, and not a measured result.
 - [`LOG_SUMMARY_IMPLEMENTATION.prompt.md`](docs/examples/LOG_SUMMARY_IMPLEMENTATION.prompt.md): the prompt itself, as an agent would receive it.
-- [`ANNOTATED_EXAMPLE.md`](docs/examples/ANNOTATED_EXAMPLE.md): why each passage is there, what stays outside the prompt (runtime, review, evaluation), and how each of the 49 registry entries was applied, kept outside or deliberately not selected.
+- [`ANNOTATED_EXAMPLE.md`](docs/examples/ANNOTATED_EXAMPLE.md): why each passage is there, what stays outside the prompt (runtime, review, evaluation), and how each of the 49 registry entries was applied, kept outside or not selected.
 - [`ADAPTATION_MATRIX.md`](docs/examples/ADAPTATION_MATRIX.md): how the same reasoning adapts to the 20 task categories of the knowledge base, to the template families and to PCE's three roles, plus a minimal behavioural evaluation plan.
 
 ## Repository map
@@ -169,7 +172,7 @@ python -m unittest discover -s launch/tests         # launcher tests (no model c
 python scripts_manifest.py --check                  # SHA256SUMS = exactly the files git publishes
 (cd referentiel && python scripts/run_tests.py && python scripts/registry.py)
 ```
-The same checks run on every push (Tests badge). To qualify the launcher with your real CLIs (a few invocations, after confirmation): `bash launch/qualify_cli.sh`.
+The same checks run on every push (Tests badge). To qualify the launcher with your real CLIs (a few invocations, after confirmation): `bash launch/qualify_cli.sh`. The two generation trials declare `--findings none`. The audit trial uses `search` rules when configured.
 
 ## Contributing
 For each proposal, state the need, the defect or hypothesis, the source, the minimal change, its validation and its limits. Instructions stay candidates until an explicit decision. Do not submit private business prompts, traces, secrets or internal archives. After a change, regenerate the hashes with `python scripts_manifest.py`.
