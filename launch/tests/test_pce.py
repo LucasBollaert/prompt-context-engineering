@@ -624,7 +624,9 @@ class Quick(Base):
         c2 = pce.backend_command("claude", "claude", role, None, ["--effort", "high"], Path("x"), quick=True)
         self.assertEqual(c2.count("--effort"), 1)                           # the user's choice wins
         x = pce.backend_command("codex", "codex", role, None, [], Path("x"), quick=True)
-        self.assertFalse(any(arg.startswith("model_reasoning_effort=") for arg in x))
+        self.assertEqual([arg for arg in x if arg.startswith("model_reasoning_effort=")],
+                         ['model_reasoning_effort="high"'])                 # owner's decision: always high
+        self.assertEqual(x[x.index('model_reasoning_effort="high"') - 1], "--config")
         self.assertEqual(x[x.index("--sandbox") + 1], "read-only")
         std = pce.backend_command("claude", "claude", role, None, [], Path("x"))
         self.assertEqual(std[std.index("--tools") + 1], "Read,Grep,Glob")

@@ -1,4 +1,6 @@
-# Verifications v1.8.3 candidate
+# Verifications v1.8.4 candidate
+
+- Codex reasoning effort high (1.8.4): the tests for the forced effort, the refused overrides, the unchanged Claude Code command and the manifest field were written but not run in this session.
 
 - Knowledge base structural suite: 930 checks, 0 failures; registry: 49 valid entries.
 - All knowledge base files compared byte for byte with the v1.6 scientific archive: unchanged.

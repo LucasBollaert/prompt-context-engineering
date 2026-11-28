@@ -61,7 +61,7 @@ Generation and audit manifests record `usage` with `input_tokens` (excluding cac
 
 **Read-only, and how it is enforced.** The request goes on standard input; the CLI runs from the repository folder.
 - Claude Code uses `--tools Read,Grep,Glob` to limit the built-in tools and `--allowedTools` to pre-approve them. `--strict-mcp-config` and `--disallowedTools "mcp__*"` disable MCP. `--permission-mode dontAsk` denies calls that require approval, such as reads outside the repository. The role file replaces Claude Code's system prompt through `--system-prompt-file`.
-- Codex: `codex exec --sandbox read-only`, approvals never escalated, your `config.toml` (including its MCP servers and profiles) and execpolicy rules ignored, nothing persisted. Codex has no system-prompt option: the role file is sent at the start of the message, clearly delimited. That is weaker than a real system prompt.
+- Codex: `codex exec --sandbox read-only`, approvals never escalated, your `config.toml` (including its MCP servers and profiles) and execpolicy rules ignored, nothing persisted. Codex always runs at reasoning effort high (`--config model_reasoning_effort="high"`, recorded as `codex_reasoning_effort` in the manifest), and no option can change it. Codex has no system-prompt option: the role file is sent at the start of the message, clearly delimited. That is weaker than a real system prompt.
 - Your own CLI configuration still applies where these flags do not reach (for example Claude Code hooks you defined). `python pce.py check` verifies that your CLI versions know every flag used.
 
 ## Optional launch plug

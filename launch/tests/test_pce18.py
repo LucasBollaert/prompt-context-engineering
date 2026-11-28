@@ -155,7 +155,8 @@ class Quick(unittest.TestCase):
                     self.assertEqual(quick[quick.index("--system-prompt-file") + 1], str(role))
                 else:
                     self.assertEqual(quick, normal)
-                    self.assertFalse(any(arg.startswith("model_reasoning_effort=") for arg in normal))
+                    self.assertEqual([arg for arg in normal if arg.startswith("model_reasoning_effort=")],
+                                     ['model_reasoning_effort="high"'])
         profile = pce.builtin_profile()
         args = (profile, "Need", "", "", "", {}, "1234", "English")
         quick = pce.build_generate_request(*args, quick=True)
@@ -820,11 +821,103 @@ class Plug(BackendTest):
             self.assertEqual(len(self.calls), 0)
 
 
+class CodexEffort(BackendTest):
+    """Owner's decision (PCE-CODEX-HIGH): every Codex run uses reasoning effort high and nothing can lower it."""
+    HIGH = 'model_reasoning_effort="high"'
+
+    def command(self, backend, model=None, extra=(), **options):
+        return pce.backend_command(backend, backend, pce.ROLE_FILES["designer"], model, list(extra),
+                                   Path("last.md"), **options)
+
+    def test_commande_codex_toujours_high(self):
+        variants = {
+            "standard": {},
+            "quick": {"quick": True},
+            "audit": {"audit": True},
+            "resume": {"quick": True, "resume": "session-one"},
+            "model, launch and extras": {"model": "model-a", "extra": ["--skip-git-repo-check", "--oss"],
+                                         "launch": ("launcher", "--quiet")},
+        }
+        for label, options in variants.items():
+            with self.subTest(variant=label):
+                cmd = self.command("codex", **options)
+                extra, launch = options.get("extra", []), options.get("launch", ())
+                self.assertEqual([arg for arg in cmd if "model_reasoning_effort" in arg], [self.HIGH])
+                index = cmd.index(self.HIGH)
+                self.assertEqual(cmd[index - 1], "--config")
+                self.assertEqual(cmd[:len(launch) + 2], [*launch, "codex", "exec"])
+                self.assertEqual(cmd[len(cmd) - len(extra) - 1:], [*extra, "-"])
+                self.assertLess(index, len(cmd) - len(extra) - 1)   # set by pce, before the extras and "-"
+
+    def test_surcharges_refusees_avant_tout_appel(self):
+        attempts = [
+            ["--config", 'model_reasoning_effort="low"'], ['--config=model_reasoning_effort="low"'],
+            ["-c", 'model_reasoning_effort="low"'], ['-c=model_reasoning_effort="low"'],
+            ["--profile", "fast"], ["--profile=fast"], ["-p", "fast"],
+            ["--effort", "low"], ['model_reasoning_effort="low"'],
+            ["--skip-git-repo-check", "-c", "model_reasoning_effort=low"],
+        ]
+        for extra in attempts:
+            with self.subTest(extra=extra), self.assertRaises(pce.PceError):
+                self.command("codex", extra=extra)
+        for audit in (False, True):
+            for i, extra in enumerate((['--config=model_reasoning_effort="low"'], ["-c", "model_reasoning_effort=low"],
+                                       ["-p", "fast"])):
+                with self.subTest(audit=audit, extra=extra):
+                    options = [f"--backend-arg={arg}" for arg in extra]
+                    code, error, run = self.call(f"Codex override {i} audit {audit}", *options,
+                                                 backend="codex", audit=audit)
+                    self.assertEqual(code, 2, error)
+                    self.assertIn("is not allowed for codex", error)
+                    self.assertFalse((run / "manifest.json").exists())
+        self.assertEqual(self.calls, [], "the command must be refused before any CLI call")
+
+    def test_commande_claude_inchangee(self):
+        base = ["claude", "-p", "Answer the request given on standard input, exactly as it specifies.",
+                "--system-prompt-file", str(pce.ROLE_FILES["designer"]), "--tools", "Read,Grep,Glob",
+                "--strict-mcp-config", "--permission-mode", "dontAsk", "--output-format", "json",
+                "--allowedTools", "Read,Grep,Glob"]
+        tail = ["--disallowedTools", "mcp__*"]
+        cases = [
+            ({}, [*base, *tail]),
+            ({"quick": True}, [*base, *tail]),
+            ({"audit": True}, [*base, "--no-session-persistence", *tail]),
+            ({"quick": True, "resume": "session-one"}, [*base, "--resume", "session-one", *tail]),
+            ({"model": "model-a", "extra": ["--effort", "low"], "launch": ("launcher",)},
+             ["launcher", *base, "--model", "model-a", "--effort", "low", *tail]),
+        ]
+        for options, expected in cases:
+            with self.subTest(options=options):
+                self.assertEqual(self.command("claude", **options), expected)
+
+    def test_manifeste_enregistre_l_effort(self):
+        for audit in (False, True):
+            for returncode in (0, 1):
+                with self.subTest(audit=audit, returncode=returncode):
+                    def reply(request, argv):
+                        proc = self.codex_reply(request, argv)
+                        proc.returncode = returncode
+                        return proc
+
+                    self.reply = reply
+                    code, error, run = self.call(f"Codex effort {returncode} audit {audit}",
+                                                 backend="codex", audit=audit)
+                    self.assertEqual(code, 2 if returncode else 0, error)
+                    effort = self.manifest(run)["codex_reasoning_effort"]
+                    self.assertEqual(effort, "high")
+                    self.assertIn(f'model_reasoning_effort="{effort}"', self.calls[-1][0])
+        self.reply = lambda request, argv: self.json_reply(claude_result(request))
+        for audit in (False, True):
+            with self.subTest(backend="claude", audit=audit):
+                run = self.ok(f"Claude effort audit {audit}", audit=audit)
+                self.assertNotIn("codex_reasoning_effort", self.manifest(run))
+
+
 class Release(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(pce.VERSION, "1.8.3")
-        self.assertIn("## 1.8.3", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
-        self.assertIn("# Verifications v1.8.3", (ROOT / "VERIFICATIONS.md").read_text(encoding="utf-8"))
+        self.assertEqual(pce.VERSION, "1.8.4")
+        self.assertIn("## 1.8.4", (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+        self.assertIn("# Verifications v1.8.4", (ROOT / "VERIFICATIONS.md").read_text(encoding="utf-8"))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("PCE_PLUGS", readme)
         self.assertNotIn("no file reading", readme)

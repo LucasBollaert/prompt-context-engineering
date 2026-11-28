@@ -1,5 +1,8 @@
 # Public history
 
+## 1.8.4 — Codex obligatoirement en effort high (PCE-CODEX-HIGH)
+- Codex always runs at reasoning effort high (owner's decision). Every Codex command built by the launcher (generation, quick, audit) carries `--config model_reasoning_effort="high"` once; no `--backend-arg` can change it, since `--config`, `-c` and `--profile` stay outside the allowlist and are refused before any CLI call. Codex generation and audit manifests record `"codex_reasoning_effort": "high"`, taken from the same constant as the command. Claude Code commands and manifests are unchanged.
+
 ## 1.8.3 — candidate
 - Findings rules. An installation can declare its own rules for findings (classification, reproduction, judgment, handling) in `profils/local/findings/rules.toml` or `PCE_FINDINGS_RULES`; when configured, `generate` requires `--findings search|handle|none` and every `audit` receives the rules, read from their live files at each run; a declared configuration that is missing fails explicitly.
 

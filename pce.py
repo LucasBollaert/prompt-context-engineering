@@ -36,7 +36,7 @@ if sys.version_info < (3, 11):
     sys.exit("pce requires Python 3.11 or later (tomllib).")
 import tomllib  # noqa: E402
 
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 ROOT = Path(__file__).resolve().parent
 TEMPLATES = ROOT / "launch" / "templates"
 ROLE_FILES = {
@@ -71,6 +71,9 @@ BACKEND_ARGS = {
     "claude": {"--effort": True, "--max-turns": True, "--fallback-model": True},
     "codex": {"--skip-git-repo-check": False, "--oss": False},
 }
+# Owner's decision: every Codex run uses this reasoning effort. It is set on the command line and recorded in
+# the manifests; no option can change it (--config, -c and --profile are outside BACKEND_ARGS).
+CODEX_REASONING_EFFORT = "high"
 # Flags pce relies on; 'check' verifies the installed CLI documents them.
 REQUIRED_FLAGS = {
     # --system-prompt-file is documented but not listed by `claude --help` (2.1.331): its sibling is checked.
@@ -498,9 +501,11 @@ def backend_command(backend: str, exe: str, system_file: Path, model: str | None
         if model:
             cmd += ["--model", model]
         return [*launch, *cmd, *extra, "--disallowedTools", "mcp__*"]
-    # Codex: read-only sandbox, no approval escalation, user config (MCP servers, profiles) and
-    # execpolicy rules ignored, nothing persisted. The prompt "-" is read from standard input.
+    # Codex: read-only sandbox, no approval escalation, reasoning effort always CODEX_REASONING_EFFORT
+    # (no allowed option can override it), user config (MCP servers, profiles) and execpolicy rules
+    # ignored, nothing persisted. The prompt "-" is read from standard input.
     cmd = [exe, "exec", "--sandbox", "read-only", "--config", 'approval_policy="never"',
+           "--config", f'model_reasoning_effort="{CODEX_REASONING_EFFORT}"',
            "--ignore-user-config", "--ignore-rules", "--ephemeral", "--json", "--output-last-message", str(last)]
     if model:
         cmd += ["--model", model]
@@ -1062,7 +1067,9 @@ def cmd_generate(a: argparse.Namespace) -> int:
                                            started=started, clock=time.time)
     manifest = {
         "pce_version": VERSION, "repo_commit": git_commit(), "date": _dt.datetime.now().isoformat(timespec="seconds"),
-        "backend": a.backend, "model": a.model, "cli_invocations": 1, "usage": result.usage,
+        "backend": a.backend, "model": a.model,
+        **({"codex_reasoning_effort": CODEX_REASONING_EFFORT} if a.backend == "codex" else {}),
+        "cli_invocations": 1, "usage": result.usage,
         "launch_plug": result.launch_plug,
         "instructions_channel": instructions_channel(a.backend), "role_file": ROLE_FILES["designer"].name,
         "role_sha256": role_hash,
@@ -1124,7 +1131,9 @@ def cmd_audit(a: argparse.Namespace) -> int:
     result = run_backend(a.backend, role_snap, role_text, request, run, a.model, a.backend_arg or [], audit=True)
     manifest = {
         "pce_version": VERSION, "repo_commit": git_commit(), "date": _dt.datetime.now().isoformat(timespec="seconds"),
-        "backend": a.backend, "model": a.model, "cli_invocations": 1, "usage": result.usage,
+        "backend": a.backend, "model": a.model,
+        **({"codex_reasoning_effort": CODEX_REASONING_EFFORT} if a.backend == "codex" else {}),
+        "cli_invocations": 1, "usage": result.usage,
         "launch_plug": result.launch_plug,
         "instructions_channel": instructions_channel(a.backend), "role_file": ROLE_FILES[a.role].name,
         "role_sha256": sha256(role_text), "audited_prompt_sha256": sha256(prompt), "context_provided": bool(context.strip()),
